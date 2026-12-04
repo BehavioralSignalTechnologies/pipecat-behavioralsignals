@@ -63,6 +63,10 @@ CAPABILITIES = PerceptionCapabilities(
     ]
 )
 
+# The least audio a reading must share with a turn to count for it, so that a reading that ends
+# just past a turn's end does not become the reading of a short next turn.
+MIN_OVERLAP_S = 0.1
+
 _TASK_NAMES = {signal: task for task, signal in _SIGNAL_NAMES.items()}
 _TASKS = {_TASK_NAMES.get(term.name, term.name) for term in CAPABILITIES.signals}
 
@@ -81,17 +85,17 @@ class Reading:
     end: float
     signal: PerceptionSignal
 
-    def overlaps(self, start: float, end: float) -> bool:
-        """Whether this reading's span overlaps the span from `start` to `end`.
+    def overlap(self, start: float, end: float) -> float:
+        """How much audio this reading's span shares with the span from `start` to `end`.
 
         Args:
             start: Where the other span starts.
             end: Where the other span ends.
 
         Returns:
-            True if the spans share some audio.
+            The shared seconds, 0.0 when none.
         """
-        return self.start < end and self.end > start
+        return max(0.0, min(self.end, end) - max(self.start, start))
 
 
 def reading_of(item: ResultItem, offset: float) -> Reading | None:
@@ -102,9 +106,12 @@ def reading_of(item: ResultItem, offset: float) -> Reading | None:
         offset: Where the stream's audio starts, in seconds from the first audio.
 
     Returns:
-        The reading, or None for a task that is not sent, or a result with a value missing.
+        The reading, or None for a task that is not sent, a result that is not of a segment, or
+        a result with a value missing.
     """
     if item.task not in _TASKS or item.st is None or item.et is None or not _complete(item):
+        return None
+    if item.level is not None and item.level != "segment":
         return None
     return Reading(offset + item.st, offset + item.et, _signal_of(item))
 

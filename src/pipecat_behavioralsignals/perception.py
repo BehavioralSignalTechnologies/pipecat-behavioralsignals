@@ -17,6 +17,7 @@ from pipecat.frames.frames import (
     TranscriptionFrame,
     EagerTranscriptionFrame,
     PerceptionMetadataFrame,
+    UserStartedSpeakingFrame,
     UserStoppedSpeakingFrame,
 )
 from pipecat.services.settings import ServiceSettings
@@ -28,8 +29,9 @@ from pipecat.expressive.perception import (
 )
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessorSetup
 
+from pipecat_behavioralsignals.turns import Turns
 from pipecat_behavioralsignals.stream import BehavioralSignalsStream
-from pipecat_behavioralsignals.signals import CAPABILITIES, Reading
+from pipecat_behavioralsignals.signals import CAPABILITIES, MIN_OVERLAP_S, Reading
 
 
 class BehavioralSignalsPerceptionService(AIService):
@@ -38,10 +40,13 @@ class BehavioralSignalsPerceptionService(AIService):
     Goes between the STT service and the user aggregator. It streams the user's
     audio, which the STT service passes on, to the Behavioral Signals streaming
     API. On each final transcription it adds to ``perception`` the latest
-    reading of each signal that overlaps the transcription's audio: the audio
-    since the previous final transcription, or that of the previous one when
-    no audio came in between. It also adds it on an eager transcription,
-    without ending the span. Signals with no such reading are left out, and
+    reading of each signal that shares at least 0.1 s with the transcription's
+    turn. A turn's audio runs from the end of the previous turn to its own end,
+    which a ``UserStoppedSpeakingFrame`` marks. With no such frames, each final
+    transcription ends a turn, and one with no new audio reads the previous
+    turn again. A final transcription reads the turn so far while its turn is
+    open, and the whole turn once it ended. An eager transcription reads the
+    turn so far, and ends nothing. Signals with no such reading are left out, and
     with none at all ``perception`` stays as it was. Transcriptions with no
     text pass through unread. A reading a producer before it set, such as
     ``PipecatToneReader``, is kept, merged with ``merge_perception``.
@@ -89,9 +94,8 @@ class BehavioralSignalsPerceptionService(AIService):
         self._client: Behavioral | None = None
         self._stream: BehavioralSignalsStream | None = None
         self._seconds = 0.0  # the user's audio so far
-        self._span_start = 0.0  # where the next transcription's audio starts
-        self._span = (0.0, 0.0)  # the audio of the last final transcription
-        self._latest: dict[str, Reading] = {}  # the latest reading of each signal
+        self._turns = Turns()
+        self._readings: list[Reading] = []  # oldest first
         self._declared_before: PerceptionCapabilities | None = None  # by producers before it
 
     async def setup(self, setup: FrameProcessorSetup):
@@ -134,11 +138,13 @@ class BehavioralSignalsPerceptionService(AIService):
         if isinstance(frame, InputAudioRawFrame):
             await self._send(frame)
         elif isinstance(frame, EagerTranscriptionFrame) and frame.text.strip():
-            self._add_reading(frame, self._perceive(self._span_start, self._seconds))
+            self._add_reading(frame, self._perceive(*self._turns.so_far(self._seconds)))
         elif isinstance(frame, TranscriptionFrame) and frame.text.strip():
-            self._end_span()
-            self._add_reading(frame, self._perceive(*self._span))
+            self._add_reading(frame, self._perceive(*self._turns.final(self._seconds)))
+        elif isinstance(frame, UserStartedSpeakingFrame):
+            self._turns.started()
         elif isinstance(frame, UserStoppedSpeakingFrame):
+            self._turns.stopped(self._seconds)
             if self._stream:
                 self._stream.end_turn()
         elif (
@@ -188,12 +194,6 @@ class BehavioralSignalsPerceptionService(AIService):
             self._stream.send(frame.audio, frame.sample_rate, self._seconds)
         self._seconds += frame.num_frames / frame.sample_rate
 
-    def _end_span(self) -> None:
-        """Make the audio since the last final transcription its span, if there is any."""
-        if self._seconds > self._span_start:
-            self._span = (self._span_start, self._seconds)
-            self._span_start = self._seconds
-
     def _capabilities(self) -> PerceptionCapabilities:
         """The signals declared before it, then its own."""
         if self._declared_before:
@@ -210,10 +210,16 @@ class BehavioralSignalsPerceptionService(AIService):
             frame.perception = merge_perception(frame.perception, reading)
 
     def _perceive(self, start: float, end: float) -> list[PerceptionSignal] | None:
+        """The latest reading of each signal that counts for the span, or None when none does."""
         if self._stream:
-            self._latest.update({r.signal.name: r for r in self._stream.drain()})
-        signals = [r.signal for r in self._latest.values() if r.overlaps(start, end)]
-        return signals or None
+            self._readings.extend(self._stream.drain())
+        # No transcription reads audio before the last turn.
+        self._readings = [r for r in self._readings if r.end >= self._turns.last[0]]
+        latest: dict[str, Reading] = {}
+        for reading in self._readings:
+            if reading.overlap(start, end) >= MIN_OVERLAP_S:
+                latest[reading.signal.name] = reading
+        return [r.signal for r in latest.values()] or None
 
     def _report(self, message: str) -> None:
         """Report a stream error upstream. Called from the stream's thread."""

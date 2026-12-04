@@ -10,6 +10,7 @@ from pipecat.frames.frames import (
     TranscriptionFrame,
     EagerTranscriptionFrame,
     PerceptionMetadataFrame,
+    UserStartedSpeakingFrame,
     UserStoppedSpeakingFrame,
 )
 from behavioralsignals.models import ResultItem, ModelPredictions, StreamingResultResponse
@@ -445,9 +446,6 @@ def answers_on_marker(results: list[ResultItem]):
     return SimpleNamespace(stream_audio=stream_audio, close=lambda: None)
 
 
-@pytest.mark.xfail(
-    strict=True, reason="known issue: the reading of a turn's end can attach to a short next turn"
-)
 async def test_the_reading_of_a_turn_end_does_not_go_to_the_next_turn(monkeypatch):
     # Read up to the marker at 2 s, and given to 0.01 s, so it ends just past it.
     up_to_the_turn_end = ResultItem(
@@ -466,3 +464,82 @@ async def test_the_reading_of_a_turn_end_does_not_go_to_the_next_turn(monkeypatc
     first, second = of_type(down, TranscriptionFrame)
     assert first.perception is None  # the reading arrives after it
     assert second.perception is None  # its audio is 2-3 s
+
+
+def result(task: str, start: float, level: str = "segment") -> ResultItem:
+    """A result of 0.6 s, from `start`."""
+    return ResultItem(
+        task=task,
+        startTime=str(start),
+        endTime=str(round(start + 0.6, 1)),
+        level=level,
+        prediction=[ModelPredictions(label="neutral", posterior="0.9")],
+    )
+
+
+def names(frame: TranscriptionFrame) -> list[str] | None:
+    return [signal.name for signal in frame.perception] if frame.perception else None
+
+
+async def test_two_turns_each_read_their_own_audio(monkeypatch):
+    use_client(monkeypatch, fake_client([result("emotion", 0.2), result("strength", 1.2)]))
+    frames = []
+    for text in ["first", "second"]:
+        frames += [UserStartedSpeakingFrame(), audio(), WAIT, UserStoppedSpeakingFrame(), WAIT]
+        frames += [transcription(text), WAIT]
+
+    down, _ = await run_test(BehavioralSignalsPerceptionService(), frames_to_send=frames)
+
+    first, second = of_type(down, TranscriptionFrame)
+    assert names(first) == ["voice_emotion"]
+    assert names(second) == ["strength"]
+
+
+async def test_a_turn_with_no_transcription_is_not_read_by_the_next_one(monkeypatch):
+    use_client(monkeypatch, fake_client([result("emotion", 0.2), result("strength", 1.2)]))
+    frames = [UserStartedSpeakingFrame(), audio(), WAIT, UserStoppedSpeakingFrame(), WAIT]
+    frames += [UserStartedSpeakingFrame(), audio(), WAIT, transcription("one"), WAIT]
+    frames += [UserStoppedSpeakingFrame(), WAIT]
+
+    down, _ = await run_test(BehavioralSignalsPerceptionService(), frames_to_send=frames)
+
+    assert names(of_type(down, TranscriptionFrame)[0]) == ["strength"]
+
+
+async def test_with_no_start_frames_only_a_turn_with_no_transcription_goes_to_the_next(
+    monkeypatch,
+):
+    results = [result("emotion", 0.2), result("strength", 1.2)]
+    results += [result("positivity", 2.2), result("engagement", 3.2)]
+    use_client(monkeypatch, fake_client(results))
+    frames = [audio(), WAIT, UserStoppedSpeakingFrame(), WAIT]
+    for text in ["one", "two", "three"]:
+        frames += [audio(), WAIT, transcription(text), WAIT, UserStoppedSpeakingFrame(), WAIT]
+
+    down, _ = await run_test(BehavioralSignalsPerceptionService(), frames_to_send=frames)
+
+    one, two, three = of_type(down, TranscriptionFrame)
+    assert names(one) == ["voice_emotion", "strength"]
+    assert names(two) == ["positivity"]
+    assert names(three) == ["engagement"]
+
+
+async def test_a_late_final_transcription_reads_its_whole_turn(monkeypatch):
+    use_client(monkeypatch, fake_client([result("emotion", 0.2), result("strength", 1.2)]))
+    frames = [UserStartedSpeakingFrame(), audio(), WAIT, transcription("a"), WAIT, audio(), WAIT]
+    frames += [UserStoppedSpeakingFrame(), WAIT, transcription("b"), WAIT]
+
+    down, _ = await run_test(BehavioralSignalsPerceptionService(), frames_to_send=frames)
+
+    a, b = of_type(down, TranscriptionFrame)
+    assert names(a) == ["voice_emotion"]
+    assert names(b) == ["voice_emotion", "strength"]
+
+
+async def test_an_utterance_result_is_not_read(monkeypatch):
+    use_client(monkeypatch, fake_client([result("emotion", 0.2, level="utterance")]))
+    frames = [audio(), WAIT, transcription("first")]
+
+    down, _ = await run_test(BehavioralSignalsPerceptionService(), frames_to_send=frames)
+
+    assert of_type(down, TranscriptionFrame)[0].perception is None
