@@ -52,17 +52,21 @@ class BehavioralSignalsPerceptionService(AIService):
 
     Goes between the STT service and the user aggregator. It streams the user's
     audio, which the STT service passes on, to the Behavioral Signals streaming
-    API. On each final transcription it adds to ``perception`` the latest
-    reading of each signal that shares at least 0.1 s with the transcription's
-    turn. A turn's audio runs from the end of the previous turn to its own end,
-    which a ``UserStoppedSpeakingFrame`` marks. With no such frames, each final
-    transcription ends a turn, and one with no new audio reads the previous
-    turn again. A final transcription reads the turn so far while its turn is
-    open, and the whole turn once it ended. An eager transcription reads the
-    turn so far, and ends nothing. Signals with no such reading are left out, and
-    with none at all ``perception`` stays as it was. Transcriptions with no
-    text pass through unread. A reading a producer before it set, such as
-    ``PipecatToneReader``, is kept, merged with ``merge_perception``.
+    API. On each final transcription it adds to ``perception`` one reading
+    per signal, merged from every reading that shares at least 0.1 s with the
+    transcription's turn, each weighted by the seconds it shares. Values and
+    labels take the weighted mean, except that a label of emotion, strength,
+    positivity or engagement other than neutral takes its highest score when
+    that reaches 0.5. A turn's audio runs from the end of the previous turn to
+    its own end, which a ``UserStoppedSpeakingFrame`` marks. With no such
+    frames, each final transcription ends a turn, and one with no new audio
+    reads the previous turn again. A final transcription reads the turn so
+    far while its turn is open, and the whole turn once it ended. An eager
+    transcription reads the turn so far, and ends nothing. Signals with no
+    such reading are left out, and with none at all ``perception`` stays as it
+    was. Transcriptions with no text pass through unread. A reading a producer
+    before it set, such as ``PipecatToneReader``, is kept, merged with
+    ``merge_perception``.
 
     On each ``VADUserStoppedSpeakingFrame``, which the user aggregator sends
     back through it when its VAD hears the user stop, it tells the API that
@@ -73,7 +77,9 @@ class BehavioralSignalsPerceptionService(AIService):
     So that the stop strategies wait that much longer, the service adds
     ``reading_timeout`` to the STT latency that ``STTMetadataFrame`` reports.
     After three waits in a row that ran out, it holds no transcription until a
-    reading arrives again.
+    reading arrives again. A ``TranscriptionFinalizedFrame`` that arrives
+    meanwhile goes on right after the held transcriptions, and an ``EndFrame``
+    lets them go on at once. ``reading_timeout=0`` holds nothing.
 
     With no VAD frames, as when the user aggregator has no VAD analyzer, it
     holds nothing, and it tells the API that the turn ended on each

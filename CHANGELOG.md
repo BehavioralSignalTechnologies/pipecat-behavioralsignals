@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.4.0 (unreleased)
+
+- A final transcription reads its own turn: from the end of the previous turn to the
+  `UserStoppedSpeakingFrame` that ends it. The reading of a turn's last words no longer goes to a
+  short reply after it, and a turn with no transcription is no longer read by the next one.
+- A final transcription carries one reading per signal, merged from every reading of its turn,
+  instead of the latest reading that had arrived. Each reading counts with the seconds it shares
+  with the turn, and not at all under 0.1 s. Values and labels take the mean, except that a label
+  of `voice_emotion`, `strength`, `positivity` or `engagement` other than `neutral` takes its
+  highest score in the turn when that reaches 0.5.
+- Tells the API that the speech ended on each `VADUserStoppedSpeakingFrame`, so at each pause the
+  VAD reports. Without VAD frames it does so on each `UserStoppedSpeakingFrame`, as before.
+- A final transcription that arrives while the user is silent waits for the reading of the
+  speech's last words, at most `reading_timeout` seconds after the speech ended (new argument,
+  1.0 by default, 0 turns it off). After three waits in a row that ran out, it holds nothing until
+  a reading arrives. Without VAD frames nothing is held.
+- Adds `reading_timeout` to the STT latency that `STTMetadataFrame` reports, so the stop strategies
+  wait for a held transcription.
+- A `TranscriptionFinalizedFrame` waits behind the held transcriptions it confirms, and held
+  transcriptions go on before an `EndFrame`.
+- Skips API results that are not of a segment.
+- The signal descriptions tell the LLM a reading covers the whole turn.
+
 ## 0.3.0 (2026-11-27)
 
 - When the user aggregator ends the user's turn (a `UserStoppedSpeakingFrame`), tells the API that
