@@ -67,6 +67,9 @@ MIN_OVERLAP_S = 0.1
 # A label other than neutral that reaches this in one reading of a turn counts at that peak, not
 # at its mean over the turn, so that a short burst in a long calm turn is not averaged away.
 PEAK_THRESHOLD = 0.5
+# The least share of a reading that must lie inside a turn for its peak to count, so that the
+# reading of a long turn's end does not set the peak of a short reply after it.
+MIN_PEAK_SHARE = 0.5
 
 _NEUTRAL = "neutral"
 _PEAK_SIGNALS = {"voice_emotion", "strength", "positivity", "engagement"}
@@ -108,7 +111,9 @@ def merge_readings(readings: list[Reading], start: float, end: float) -> list[Pe
     A reading counts with the seconds it shares with the span, and not at all under
     `MIN_OVERLAP_S`. A value is the weighted mean. A label is its weighted mean, except that a
     label of emotion, strength, positivity or engagement other than neutral takes its highest
-    confidence when that reaches `PEAK_THRESHOLD`.
+    confidence in a reading with at least `MIN_PEAK_SHARE` of it inside the span, when that
+    reaches `PEAK_THRESHOLD`. Labels are sorted by score, so such a label keeps its peak score
+    but comes after neutral when neutral's mean is higher.
 
     Args:
         readings: The readings to merge, in any order.
@@ -119,11 +124,12 @@ def merge_readings(readings: list[Reading], start: float, end: float) -> list[Pe
         The merged signals in the order of `CAPABILITIES`, labels likeliest first, every number
         rounded to two decimals. Empty when no reading counts.
     """
-    counted: dict[str, list[tuple[float, PerceptionSignal]]] = {}
+    counted: dict[str, list[tuple[float, bool, PerceptionSignal]]] = {}
     for reading in readings:
         weight = reading.overlap(start, end)
         if weight >= MIN_OVERLAP_S:
-            counted.setdefault(reading.signal.name, []).append((weight, reading.signal))
+            peaks = weight >= MIN_PEAK_SHARE * (reading.end - reading.start)
+            counted.setdefault(reading.signal.name, []).append((weight, peaks, reading.signal))
     return [
         _merged(term.name, counted[term.name])
         for term in CAPABILITIES.signals
@@ -131,17 +137,18 @@ def merge_readings(readings: list[Reading], start: float, end: float) -> list[Pe
     ]
 
 
-def _merged(name: str, weighted: list[tuple[float, PerceptionSignal]]) -> PerceptionSignal:
-    total = sum(weight for weight, _ in weighted)
-    if weighted[0][1].value is not None:
-        value = sum(weight * signal.value for weight, signal in weighted) / total
+def _merged(name: str, weighted: list[tuple[float, bool, PerceptionSignal]]) -> PerceptionSignal:
+    total = sum(weight for weight, _, _ in weighted)
+    if weighted[0][2].value is not None:
+        value = sum(weight * signal.value for weight, _, signal in weighted) / total
         return PerceptionSignal(name, value=round(value, 2))
     mean: dict[str, float] = {}
     peak: dict[str, float] = {}
-    for weight, signal in weighted:
+    for weight, peaks, signal in weighted:
         for label, confidence in signal.labels:
             mean[label] = mean.get(label, 0.0) + weight * confidence / total
-            peak[label] = max(peak.get(label, 0.0), confidence)
+            if peaks:
+                peak[label] = max(peak.get(label, 0.0), confidence)
     if name in _PEAK_SIGNALS:
         for label, highest in peak.items():
             if label != _NEUTRAL and highest >= PEAK_THRESHOLD:

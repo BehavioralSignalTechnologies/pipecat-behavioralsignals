@@ -139,9 +139,10 @@ that the reading covers the whole turn:
   become the reading of a short reply after it.
 - `intensity`, `speaking_rate` and `hesitation` take the mean over the turn.
 - `voice_emotion`, `strength`, `positivity` and `engagement` take the mean too, except that a label
-  other than `neutral` takes its highest score in any one window when that score reaches 0.5. So a
-  short angry moment in a long calm turn still comes first, where the mean would put `neutral`
-  first.
+  other than `neutral` takes its highest score in any one window that lies at least half inside
+  the turn, when that score reaches 0.5. So a short angry moment in a long calm turn keeps a score
+  of 0.5 or more, where the mean would bring it down. Labels are listed by score, so the angry
+  moment comes first only when its score is higher than the mean of `neutral`.
 
 A turn with no reading, such as a very short one, gives a message with no reading at the start.
 

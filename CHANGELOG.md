@@ -9,7 +9,9 @@
   instead of the latest reading that had arrived. Each reading counts with the seconds it shares
   with the turn, and not at all under 0.1 s. Values and labels take the mean, except that a label
   of `voice_emotion`, `strength`, `positivity` or `engagement` other than `neutral` takes its
-  highest score in the turn when that reaches 0.5.
+  highest score in a reading that lies at least half inside the turn, when that reaches 0.5.
+  Labels stay sorted by score, so such a label comes after `neutral` when the mean of `neutral`
+  is higher.
 - Tells the API that the speech ended on each `VADUserStoppedSpeakingFrame`, so at each pause the
   VAD reports. Without VAD frames it does so on each `UserStoppedSpeakingFrame`, as before.
 - A final transcription that arrives while the user is silent waits for the reading of the
