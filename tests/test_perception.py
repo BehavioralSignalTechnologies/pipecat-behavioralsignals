@@ -1,3 +1,4 @@
+import time
 import threading
 from types import SimpleNamespace
 
@@ -5,18 +6,33 @@ import pytest
 from behavioralsignals import END_OF_TURN
 from pipecat.tests.utils import SleepFrame, run_test
 from pipecat.frames.frames import (
+    Frame,
+    EndFrame,
     ErrorFrame,
+    STTMetadataFrame,
     InputAudioRawFrame,
     TranscriptionFrame,
     EagerTranscriptionFrame,
     PerceptionMetadataFrame,
     UserStartedSpeakingFrame,
     UserStoppedSpeakingFrame,
+    TranscriptionFinalizedFrame,
+    VADUserStartedSpeakingFrame,
+    VADUserStoppedSpeakingFrame,
 )
 from behavioralsignals.models import ResultItem, ModelPredictions, StreamingResultResponse
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.expressive.perception import PerceptionTerm, PerceptionSignal, PerceptionCapabilities
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
+from pipecat.turns.user_turn_strategies import UserTurnStrategies
+from pipecat.processors.aggregators.llm_context import LLMContext
+from pipecat.processors.aggregators.llm_response_universal import (
+    LLMUserAggregatorParams,
+    LLMContextAggregatorPair,
+)
+from pipecat.turns.user_stop.speech_timeout_user_turn_stop_strategy import (
+    SpeechTimeoutUserTurnStopStrategy,
+)
 
 from pipecat_behavioralsignals import stream, perception
 from pipecat_behavioralsignals.signals import CAPABILITIES
@@ -466,12 +482,12 @@ async def test_the_reading_of_a_turn_end_does_not_go_to_the_next_turn(monkeypatc
     assert second.perception is None  # its audio is 2-3 s
 
 
-def result(task: str, start: float, level: str = "segment") -> ResultItem:
-    """A result of 0.6 s, from `start`."""
+def result(task: str, start: float, level: str = "segment", end: float | None = None) -> ResultItem:
+    """A result from `start` to `end`, 0.6 s by default."""
     return ResultItem(
         task=task,
         startTime=str(start),
-        endTime=str(round(start + 0.6, 1)),
+        endTime=str(end if end is not None else round(start + 0.6, 1)),
         level=level,
         prediction=[ModelPredictions(label="neutral", posterior="0.9")],
     )
@@ -543,3 +559,233 @@ async def test_an_utterance_result_is_not_read(monkeypatch):
     down, _ = await run_test(BehavioralSignalsPerceptionService(), frames_to_send=frames)
 
     assert of_type(down, TranscriptionFrame)[0].perception is None
+
+
+class Arrivals(FrameProcessor):
+    """Records when each frame reaches it, and in which direction."""
+
+    def __init__(self):
+        super().__init__()
+        self.frames: list[tuple[float, Frame, FrameDirection]] = []
+
+    async def process_frame(self, frame, direction):
+        await super().process_frame(frame, direction)
+        self.frames.append((time.monotonic(), frame, direction))
+        await self.push_frame(frame, direction)
+
+    def at(self, frame_type, direction=FrameDirection.DOWNSTREAM) -> list[float]:
+        return [t for t, f, d in self.frames if isinstance(f, frame_type) and d == direction]
+
+    def of(self, frame_type) -> list:
+        return [f for _, f, d in self.frames if isinstance(f, frame_type)]
+
+    def order(self) -> list[type]:
+        return [type(f) for _, f, d in self.frames if d == FrameDirection.DOWNSTREAM]
+
+
+async def run_through(service, frames) -> Arrivals:
+    """Run the frames through the service, and record when they come out of it."""
+    arrivals = Arrivals()
+    await run_test(Pipeline([service, arrivals]), frames_to_send=frames)
+    return arrivals
+
+
+def speech() -> list:
+    """The user says one second of words, then the VAD hears them stop."""
+    return [VADUserStartedSpeakingFrame(), audio(), WAIT, VADUserStoppedSpeakingFrame()]
+
+
+def records_and_answers_on_marker(items: list, results: list[ResultItem]):
+    """A client whose stream records every item of its audio, and answers on a marker."""
+
+    def stream_audio(audio, options):
+        for item in audio:
+            items.append(item)
+            if item is END_OF_TURN:
+                yield StreamingResultResponse(result=results)
+
+    return SimpleNamespace(stream_audio=stream_audio, close=lambda: None)
+
+
+async def test_a_held_transcription_goes_on_with_the_reading_of_the_speech_end(monkeypatch):
+    items = []
+    up_to_the_end = result("emotion", 0.2, end=1.0)
+    use_client(monkeypatch, records_and_answers_on_marker(items, [up_to_the_end]))
+    frames = speech() + [transcription("first"), SleepFrame(sleep=1)]
+
+    arrivals = await run_through(BehavioralSignalsPerceptionService(reading_timeout=5), frames)
+
+    assert items == [ONE_SECOND, END_OF_TURN]
+    assert names(arrivals.of(TranscriptionFrame)[0]) == ["voice_emotion"]
+    waited = arrivals.at(TranscriptionFrame)[0] - arrivals.at(VADUserStoppedSpeakingFrame)[0]
+    assert waited < 0.5
+
+
+async def test_a_held_transcription_goes_on_without_a_reading_after_the_timeout(monkeypatch):
+    use_client(monkeypatch, recording_client([]))
+    frames = speech() + [transcription("first"), SleepFrame(sleep=0.8)]
+
+    arrivals = await run_through(BehavioralSignalsPerceptionService(reading_timeout=0.3), frames)
+
+    assert arrivals.of(TranscriptionFrame)[0].perception is None
+    waited = arrivals.at(TranscriptionFrame)[0] - arrivals.at(VADUserStoppedSpeakingFrame)[0]
+    assert 0.3 <= waited <= 0.5
+
+
+async def test_a_held_transcription_goes_on_when_the_user_speaks_again(monkeypatch):
+    use_client(monkeypatch, recording_client([]))
+    frames = speech() + [transcription("first"), SleepFrame(sleep=0.1)]
+    frames += [VADUserStartedSpeakingFrame(), SleepFrame(sleep=0.5)]
+
+    arrivals = await run_through(BehavioralSignalsPerceptionService(reading_timeout=5), frames)
+
+    spoke_again = arrivals.at(VADUserStartedSpeakingFrame)[1]
+    assert arrivals.at(TranscriptionFrame)[0] - spoke_again < 0.3
+
+
+async def test_an_eager_transcription_is_not_held_and_reads_the_turn_so_far(monkeypatch):
+    use_client(monkeypatch, fake_client([ANGRY]))
+    eager = EagerTranscriptionFrame(text="first", user_id="user", timestamp="")
+    frames = speech() + [eager, WAIT]
+
+    arrivals = await run_through(BehavioralSignalsPerceptionService(), frames)
+
+    assert arrivals.of(EagerTranscriptionFrame)[0].perception
+    waited = arrivals.at(EagerTranscriptionFrame)[0] - arrivals.at(VADUserStoppedSpeakingFrame)[0]
+    assert waited < 0.1
+
+
+def timeout_turns(count: int) -> list:
+    frames = []
+    for index in range(count):
+        frames += speech() + [transcription(f"turn {index}"), SleepFrame(sleep=0.4)]
+    return frames
+
+
+def waits(arrivals: Arrivals) -> list[float]:
+    """How long after each speech end each final transcription came out."""
+    ends = arrivals.at(VADUserStoppedSpeakingFrame)
+    return [out - end for out, end in zip(arrivals.at(TranscriptionFrame), ends)]
+
+
+async def test_the_hold_pauses_after_three_timeouts_in_a_row(monkeypatch):
+    use_client(monkeypatch, recording_client([]))
+
+    service = BehavioralSignalsPerceptionService(reading_timeout=0.2)
+    arrivals = await run_through(service, timeout_turns(4))
+
+    *held, fourth = waits(arrivals)
+    assert all(wait >= 0.2 for wait in held)
+    assert fourth < 0.1
+
+
+def answers_on_audio(count: int, results: list[ResultItem]):
+    """A client whose stream answers with `results` when it reads its `count`th audio."""
+
+    def stream_audio(audio, options):
+        read = 0
+        for item in audio:
+            read += item is not END_OF_TURN
+            if item is not END_OF_TURN and read == count:
+                yield StreamingResultResponse(result=results)
+
+    return SimpleNamespace(stream_audio=stream_audio, close=lambda: None)
+
+
+async def test_a_reading_ends_the_pause_of_the_hold(monkeypatch):
+    use_client(monkeypatch, answers_on_audio(4, [ANGRY]))  # not of the speech's end
+
+    service = BehavioralSignalsPerceptionService(reading_timeout=0.2)
+    arrivals = await run_through(service, timeout_turns(4))
+
+    assert all(wait >= 0.2 for wait in waits(arrivals))
+
+
+async def test_held_transcriptions_go_on_before_the_end_frame(monkeypatch):
+    use_client(monkeypatch, recording_client([]))
+    frames = speech() + [transcription("first")]
+
+    arrivals = await run_through(BehavioralSignalsPerceptionService(reading_timeout=5), frames)
+
+    order = arrivals.order()
+    assert order.index(TranscriptionFrame) < order.index(EndFrame)
+    assert arrivals.at(EndFrame)[0] - arrivals.at(VADUserStoppedSpeakingFrame)[0] < 1
+
+
+def stt_metadata() -> STTMetadataFrame:
+    return STTMetadataFrame(service_name="stt", ttfs_p99_latency=0.4)
+
+
+async def test_the_stt_latency_includes_the_reading_timeout(monkeypatch):
+    use_client(monkeypatch, fake_client([]))
+
+    arrivals = await run_through(BehavioralSignalsPerceptionService(), [stt_metadata()])
+
+    assert arrivals.of(STTMetadataFrame)[0].ttfs_p99_latency == pytest.approx(1.4)
+
+
+async def test_a_reading_timeout_of_0_holds_nothing_and_keeps_the_stt_latency(monkeypatch):
+    use_client(monkeypatch, recording_client([]))
+    frames = [stt_metadata()] + speech() + [transcription("first"), WAIT]
+
+    arrivals = await run_through(BehavioralSignalsPerceptionService(reading_timeout=0), frames)
+
+    assert arrivals.of(STTMetadataFrame)[0].ttfs_p99_latency == pytest.approx(0.4)
+    waited = arrivals.at(TranscriptionFrame)[0] - arrivals.at(VADUserStoppedSpeakingFrame)[0]
+    assert waited < 0.1
+
+
+async def test_a_finalized_confirmation_goes_on_after_the_held_transcription(monkeypatch):
+    use_client(monkeypatch, recording_client([]))
+    confirmation = TranscriptionFinalizedFrame(user_id="user")
+    frames = speech() + [transcription("first"), confirmation, SleepFrame(sleep=0.8)]
+
+    arrivals = await run_through(BehavioralSignalsPerceptionService(reading_timeout=0.3), frames)
+
+    order = arrivals.order()
+    assert order.index(TranscriptionFrame) < order.index(TranscriptionFinalizedFrame)
+    stopped = arrivals.at(VADUserStoppedSpeakingFrame)[0]
+    assert 0.3 <= arrivals.at(TranscriptionFinalizedFrame)[0] - stopped <= 0.5
+
+
+async def test_a_finalized_confirmation_with_nothing_held_goes_on_at_once(monkeypatch):
+    use_client(monkeypatch, recording_client([]))
+    frames = speech() + [TranscriptionFinalizedFrame(user_id="user"), WAIT]
+
+    arrivals = await run_through(BehavioralSignalsPerceptionService(), frames)
+
+    stopped = arrivals.at(VADUserStoppedSpeakingFrame)[0]
+    assert arrivals.at(TranscriptionFinalizedFrame)[0] - stopped < 0.1
+
+
+async def test_with_vad_frames_the_marker_goes_at_the_speech_end_only(monkeypatch):
+    items = []
+    use_client(monkeypatch, recording_client(items))
+    frames = speech() + [transcription("first"), UserStoppedSpeakingFrame(), WAIT]
+
+    await run_test(BehavioralSignalsPerceptionService(), frames_to_send=frames)
+
+    assert items == [ONE_SECOND, END_OF_TURN]
+
+
+async def test_the_user_aggregator_ends_a_held_turn_soon_after_the_timeout(monkeypatch):
+    use_client(monkeypatch, recording_client([]))
+    stop = SpeechTimeoutUserTurnStopStrategy()
+    user_aggregator, _ = LLMContextAggregatorPair(
+        LLMContext(),
+        user_params=LLMUserAggregatorParams(user_turn_strategies=UserTurnStrategies(stop=[stop])),
+    )
+    arrivals = Arrivals()
+    service = BehavioralSignalsPerceptionService(reading_timeout=0.3)
+    frames = speech() + [transcription("first"), SleepFrame(sleep=1.5)]
+
+    await run_test(Pipeline([arrivals, service, user_aggregator]), frames_to_send=frames)
+
+    final = arrivals.at(TranscriptionFrame)[0]
+    turn_end = arrivals.at(UserStoppedSpeakingFrame, FrameDirection.UPSTREAM)[0]
+    assert turn_end - final < 0.8
+
+
+def test_a_negative_reading_timeout_is_refused():
+    with pytest.raises(ValueError):
+        BehavioralSignalsPerceptionService(reading_timeout=-1)
