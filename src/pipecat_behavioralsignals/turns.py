@@ -48,6 +48,9 @@ class Turns:
             self.last = (self.start, at)
             self.start = at
             self._last_read, self._open_read = self._open_read, False
+        else:  # no audio since the last turn end, so the turn that ended is still the last one
+            self._last_read = self._last_read or self._open_read
+            self._open_read = False
 
     def final(self, at: float) -> Span:
         """The audio a final transcription with text reads.
@@ -87,6 +90,7 @@ class Turns:
             return (self.start, at) if self._open else self.last
         # Stop frames but no start frames: nothing tells a late final from the next turn's.
         if not self._last_read:
+            self._last_read = True
             return (self.last[0], at)
         if at - self.start < MIN_OVERLAP_S:
             return self.last

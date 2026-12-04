@@ -90,6 +90,24 @@ def test_with_no_start_frames_a_late_final_does_not_count_as_a_read_of_the_next_
     assert turns.final(3.5) == (1, 3.5)
 
 
+def test_with_no_start_frames_an_on_time_final_is_the_read_of_its_turn():
+    turns = Turns()
+    first = turns.final(1)
+    turns.stopped(1)
+
+    assert first == (0, 1)
+    assert turns.final(2) == (1, 2)
+
+
+def test_with_no_start_frames_a_late_final_is_the_only_read_of_its_turn():
+    turns = Turns()
+    turns.stopped(1)
+    late = turns.final(1)
+
+    assert late == (0, 1)
+    assert turns.final(2) == (1, 2)
+
+
 def test_an_eager_transcription_reads_the_open_turn_so_far():
     turns = Turns()
     turns.started()
