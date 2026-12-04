@@ -6,6 +6,7 @@
 
 """The service that reads how the user spoke with Behavioral Signals."""
 
+import math
 import time
 import asyncio
 
@@ -35,15 +36,15 @@ from pipecat.expressive.perception import (
 )
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessorSetup
 
-from pipecat_behavioralsignals.turns import Turns
+from pipecat_behavioralsignals.turns import Span, Turns
 from pipecat_behavioralsignals.stream import BehavioralSignalsStream
 from pipecat_behavioralsignals.signals import CAPABILITIES, Reading, merge_readings
 
 
 # A reading that ends this close to the end of the user's speech covers its last words.
 END_TOLERANCE_S = 0.3
-# After this many held transcriptions in a row went on with no reading of their speech's end, it
-# holds none until a reading arrives, so a stream that stopped answering does not slow every turn.
+# After this many waits in a row ran out with no reading of the speech's end, it holds nothing
+# until such a reading arrives in time, so a stream that stopped answering does not slow every turn.
 TIMEOUTS_TO_PAUSE = 3
 
 
@@ -52,21 +53,12 @@ class BehavioralSignalsPerceptionService(AIService):
 
     Goes between the STT service and the user aggregator. It streams the user's
     audio, which the STT service passes on, to the Behavioral Signals streaming
-    API. On each final transcription it adds to ``perception`` one reading
-    per signal, merged from every reading that shares at least 0.1 s with the
-    transcription's turn, each weighted by the seconds it shares. Values and
-    labels take the weighted mean, except that a label of emotion, strength,
-    positivity or engagement other than neutral takes its highest score when
-    that reaches 0.5. A turn's audio runs from the end of the previous turn to
-    its own end, which a ``UserStoppedSpeakingFrame`` marks. With no such
-    frames, each final transcription ends a turn, and one with no new audio
-    reads the previous turn again. A final transcription reads the turn so
-    far while its turn is open, and the whole turn once it ended. An eager
-    transcription reads the turn so far, and ends nothing. Signals with no
-    such reading are left out, and with none at all ``perception`` stays as it
-    was. Transcriptions with no text pass through unread. A reading a producer
-    before it set, such as ``PipecatToneReader``, is kept, merged with
-    ``merge_perception``.
+    API. On each final or eager transcription with text it adds to
+    ``perception`` one reading per signal, which ``merge_readings`` merges
+    from the readings of the audio that ``Turns`` gives the transcription.
+    With no such reading ``perception`` stays as it was. Transcriptions with
+    no text pass through unread. A reading a producer before it set, such as
+    ``PipecatToneReader``, is kept, merged with ``merge_perception``.
 
     On each ``VADUserStoppedSpeakingFrame``, which the user aggregator sends
     back through it when its VAD hears the user stop, it tells the API that
@@ -76,10 +68,13 @@ class BehavioralSignalsPerceptionService(AIService):
     user speaks again, or ``reading_timeout`` seconds after the speech ended.
     So that the stop strategies wait that much longer, the service adds
     ``reading_timeout`` to the STT latency that ``STTMetadataFrame`` reports.
-    After three waits in a row that ran out, it holds no transcription until a
-    reading arrives again. A ``TranscriptionFinalizedFrame`` that arrives
-    meanwhile goes on right after the held transcriptions, and an ``EndFrame``
-    lets them go on at once. ``reading_timeout=0`` holds nothing.
+    After a few waits in a row that ran out, it holds nothing until the
+    reading of a speech's end arrives in time again. A
+    ``TranscriptionFinalizedFrame`` that arrives meanwhile goes on right
+    after the held transcriptions, and an ``EndFrame`` lets them go on at
+    once. When the user speaks again, the held transcriptions go on with
+    ``finalized`` off, and the confirmation is dropped, since more words are
+    coming. ``reading_timeout=0`` holds nothing.
 
     With no VAD frames, as when the user aggregator has no VAD analyzer, it
     holds nothing, and it tells the API that the turn ended on each
@@ -128,9 +123,9 @@ class BehavioralSignalsPerceptionService(AIService):
             **kwargs: Additional arguments passed to the parent.
 
         Raises:
-            ValueError: If ``reading_timeout`` is negative.
+            ValueError: If ``reading_timeout`` is negative or not finite.
         """
-        if reading_timeout < 0:
+        if not math.isfinite(reading_timeout) or reading_timeout < 0:
             raise ValueError(f"reading_timeout must be 0 or more, not {reading_timeout}")
         super().__init__(settings=ServiceSettings(model=None), **kwargs)
         self._cid = cid
@@ -146,12 +141,15 @@ class BehavioralSignalsPerceptionService(AIService):
         self._speaking = False
         self._speech_end = 0.0  # on the clock of the user's audio
         self._speech_end_at = 0.0  # on time.monotonic()
-        # Final transcriptions, and the confirmations that follow them, waiting for a reading.
-        self._held: list[TranscriptionFrame | TranscriptionFinalizedFrame] = []
+        self._can_wait = True  # whether the deadline is still ahead when the VAD hears the stop
+        self._warned_stop_secs = False
+        # Final transcriptions with the audio they read, and the confirmations that follow them,
+        # waiting for a reading. A frame stays here until it has been pushed.
+        self._held: list[tuple[TranscriptionFrame | TranscriptionFinalizedFrame, Span | None]] = []
         self._release_task: asyncio.Task | None = None
         self._wake = asyncio.Event()  # set when the held transcriptions may be able to go on
         self._ending = False
-        self._timeouts = 0  # held transcriptions in a row that went on with no reading
+        self._timeouts = 0  # waits in a row that ran out with no reading of the speech's end
         self._paused = False
 
     async def setup(self, setup: FrameProcessorSetup):
@@ -196,17 +194,18 @@ class BehavioralSignalsPerceptionService(AIService):
         elif isinstance(frame, EagerTranscriptionFrame) and frame.text.strip():
             self._add_reading(frame, self._perceive(*self._turns.so_far(self._seconds)))
         elif isinstance(frame, TranscriptionFrame) and frame.text.strip():
+            span = self._turns.final(self._seconds)
             if direction == FrameDirection.DOWNSTREAM and self._holds():
-                self._hold(frame)
+                self._hold(frame, span)
                 return
-            self._add_reading(frame, self._perceive(*self._turns.final(self._seconds)))
+            self._add_reading(frame, self._perceive(*span))
         elif (
             isinstance(frame, TranscriptionFinalizedFrame)
             and direction == FrameDirection.DOWNSTREAM
             and self._held
         ):
             # Confirms the transcriptions before it, so it must not overtake them.
-            self._hold(frame)
+            self._hold(frame, None)
             return
         elif isinstance(frame, VADUserStartedSpeakingFrame):
             self._vad_seen = True
@@ -217,6 +216,14 @@ class BehavioralSignalsPerceptionService(AIService):
             self._speaking = False
             self._speech_end = self._seconds - frame.stop_secs
             self._speech_end_at = time.monotonic() - frame.stop_secs
+            self._can_wait = self._reading_timeout > frame.stop_secs
+            if self._reading_timeout > 0 and not self._can_wait and not self._warned_stop_secs:
+                self._warned_stop_secs = True
+                logger.warning(
+                    f"{self}: reading_timeout ({self._reading_timeout}s) is not more than the "
+                    f"VAD's stop_secs ({frame.stop_secs}s), so it ran out before the VAD heard "
+                    "the user stop; holding no transcription"
+                )
             if self._stream:
                 self._stream.end_turn()
         elif isinstance(frame, UserStartedSpeakingFrame):
@@ -293,12 +300,15 @@ class BehavioralSignalsPerceptionService(AIService):
             self._stream
             and self._reading_timeout > 0
             and self._vad_seen
+            and self._can_wait
             and not self._speaking
             and not self._paused
         )
 
-    def _hold(self, frame: TranscriptionFrame | TranscriptionFinalizedFrame) -> None:
-        self._held.append(frame)
+    def _hold(
+        self, frame: TranscriptionFrame | TranscriptionFinalizedFrame, span: Span | None
+    ) -> None:
+        self._held.append((frame, span))
         if not self._release_task:
             self._release_task = self.create_task(self._release_transcriptions())
 
@@ -307,12 +317,21 @@ class BehavioralSignalsPerceptionService(AIService):
         try:
             while self._held:
                 await self._wait_for_release()
-                held, self._held = self._held, []
-                for frame in held:
+                spoke_again = self._speaking and not self._ending
+                batch = list(self._held)
+                readings = [self._perceive(*span) if span else None for _, span in batch]
+                transcriptions = [f for f, _ in batch if isinstance(f, TranscriptionFrame)]
+                finalized = any(f.finalized for f in transcriptions)
+                for (frame, _), reading in zip(batch, readings):
                     if isinstance(frame, TranscriptionFrame):
-                        span = self._turns.final(self._seconds)
-                        self._add_reading(frame, self._perceive(*span))
-                    await self.push_frame(frame)
+                        self._add_reading(frame, reading)
+                        # The stop strategies end the turn at once on a finalized transcription.
+                        frame.finalized = (
+                            finalized and not spoke_again and frame is transcriptions[-1]
+                        )
+                    if not (spoke_again and isinstance(frame, TranscriptionFinalizedFrame)):
+                        await self.push_frame(frame)
+                    self._held.pop(0)
         finally:
             self._release_task = None
 
@@ -323,7 +342,7 @@ class BehavioralSignalsPerceptionService(AIService):
             if self._speaking or self._ending:
                 return
             self._drain()
-            if any(r.end >= self._speech_end - END_TOLERANCE_S for r in self._readings):
+            if self._speech_end_read():
                 self._timeouts = 0
                 return
             left = self._speech_end_at + self._reading_timeout - time.monotonic()
@@ -335,7 +354,7 @@ class BehavioralSignalsPerceptionService(AIService):
                 if self._timeouts >= TIMEOUTS_TO_PAUSE:
                     logger.warning(
                         f"{self}: no reading of the speech's end {self._timeouts} times in a row, "
-                        "holding no transcription until a reading arrives"
+                        "holding no transcription until one arrives in time"
                     )
                     self._paused = True
                 return
@@ -369,11 +388,18 @@ class BehavioralSignalsPerceptionService(AIService):
         if self._stream:
             self._readings.extend(self._stream.drain())
 
+    def _prune(self, start: float) -> None:
+        """Drop the readings that end before the last turn, `start` and every held span."""
+        keep_from = min([self._turns.last[0], start] + [s[0] for _, s in self._held if s])
+        self._readings = [r for r in self._readings if r.end >= keep_from]
+
+    def _speech_end_read(self) -> bool:
+        return any(r.end >= self._speech_end - END_TOLERANCE_S for r in self._readings)
+
     def _perceive(self, start: float, end: float) -> list[PerceptionSignal] | None:
         """The readings that count for the span merged per signal, or None when none does."""
         self._drain()
-        # No transcription reads audio before the last turn.
-        self._readings = [r for r in self._readings if r.end >= self._turns.last[0]]
+        self._prune(start)
         return merge_readings(self._readings, start, end) or None
 
     def _on_reading(self) -> None:
@@ -381,7 +407,10 @@ class BehavioralSignalsPerceptionService(AIService):
         self.get_event_loop().call_soon_threadsafe(self._reading_arrived)
 
     def _reading_arrived(self) -> None:
-        if self._paused:
+        self._drain()
+        self._prune(self._turns.last[0])
+        in_time = time.monotonic() <= self._speech_end_at + self._reading_timeout
+        if self._paused and in_time and self._speech_end_read():
             self._paused = False
             self._timeouts = 0
         self._wake.set()

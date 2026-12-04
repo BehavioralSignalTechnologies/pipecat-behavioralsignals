@@ -97,9 +97,17 @@ Things to know:
 - Without `enable_expressive_conversation=True`, the LLM does not see the readings.
 - Give the user aggregator a VAD analyzer, as the example does with
   `LLMUserAggregatorParams(vad_analyzer=SileroVADAnalyzer())`. Without one, the service cannot wait
-  for the reading of a turn's last words. See [How it works](#how-it-works).
+  for the reading of a turn's last words, so set `reading_timeout=0`. See
+  [How it works](#how-it-works).
 - A final transcription can reach the user aggregator up to `reading_timeout` seconds later than
   the STT service sends it, 1 second by default. `reading_timeout=0` turns that wait off.
+- The service adds `reading_timeout` to the STT latency that the stop strategies wait for, also
+  when it holds nothing. With an STT service that does not mark its transcriptions finalized, each
+  turn can then end up to `reading_timeout` seconds later. That is why a setup with no VAD analyzer
+  should set `reading_timeout=0`.
+- `reading_timeout` must be longer than the VAD's `stop_secs` (0.2 s by default), since the wait
+  counts from when the user stopped speaking and the VAD reports that `stop_secs` later. With a
+  shorter one the service warns once and holds nothing.
 
 ## What the LLM sees
 
@@ -130,9 +138,9 @@ The API's speaker signals (age and gender) are not sent.
 ## How it works
 
 Behavioral Signals reads the voice in short windows of about 2 seconds, and each reading arrives
-about 1 to 2.5 seconds after its audio. The service keeps every reading. On each final
-transcription it merges the readings of the transcription's turn into one reading per signal, so
-that the reading covers the whole turn:
+about 1 to 2.5 seconds after its audio. The service keeps every reading from the turn that ended
+last on. On each final transcription it merges the readings of the transcription's turn into one
+reading per signal, so that the reading covers the whole turn:
 
 - Each reading counts with the seconds of audio it shares with the turn. A reading that shares
   less than 0.1 seconds with the turn does not count, so the reading of a long turn's end does not
@@ -153,6 +161,12 @@ A turn's audio runs from the end of the previous turn to the end of its own:
   turn so far while the turn is open, and the whole turn once it has ended. When a turn has several
   final transcriptions, each carries the turn so far, and Pipecat merges them into the turn's
   message.
+- With `UserStoppedSpeakingFrame` but no `UserStartedSpeakingFrame`, nothing tells a late final
+  transcription from the first one of the next turn. A final that arrives 0.1 seconds of audio or
+  more after a turn ended reads that turn, and also counts as the first final of the next turn. So a
+  second late final in a row reads only the audio after its own turn's end. For example, with turn
+  ends at 5 and 9 seconds and finals at 5.5 and 9.5 seconds, the second final reads 9 to 9.5 seconds
+  and not 5 to 9.5 seconds. Send both frames to avoid it.
 - With no such frames, each final transcription ends a turn, and one with no new audio reads the
   previous turn again.
 - An eager transcription reads the turn so far and ends nothing.
@@ -163,9 +177,14 @@ service, and the service tells the API that the speech ended. The API then reads
 once instead of waiting for silence. A final transcription that arrives while the user is silent is
 held until the reading that reaches the end of the speech arrives. It goes on sooner when the user
 speaks again, and at the latest `reading_timeout` seconds after the speech ended, 1 second by
-default. When the wait runs out three times in a row, the service holds nothing until a reading
-arrives again, so a stream that stopped answering does not slow down every turn. Set
-`reading_timeout=0` to hold nothing.
+default. When the wait runs out three times in a row, the service holds nothing until the reading
+of a speech's end arrives within `reading_timeout` again, so a stream that stopped answering, or
+that keeps answering late, does not slow down every turn. Set `reading_timeout=0` to hold nothing.
+
+When the user speaks again while transcriptions are held, they go on with `finalized` off, and a
+held `TranscriptionFinalizedFrame` is dropped, because the stop strategies must not take the
+transcription as complete while the user is still speaking. When several transcriptions are held
+until the speech's end, only the last one keeps `finalized`.
 
 The hold needs a VAD analyzer on the user aggregator (`LLMUserAggregatorParams(vad_analyzer=...)`).
 Without one, no `VADUserStoppedSpeakingFrame` passes through the service. It then holds nothing,

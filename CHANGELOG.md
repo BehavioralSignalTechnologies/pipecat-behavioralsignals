@@ -5,6 +5,10 @@
 - A final transcription reads its own turn: from the end of the previous turn to the
   `UserStoppedSpeakingFrame` that ends it. The reading of a turn's last words no longer goes to a
   short reply after it, and a turn with no transcription is no longer read by the next one.
+- With `UserStoppedSpeakingFrame` but no `UserStartedSpeakingFrame`, a final transcription that
+  arrives 0.1 s of audio or more after a turn ended reads that turn, and also counts as the first
+  final of the next turn. So of two late finals in a row, the second reads only the audio after its
+  own turn's end, where 0.3.0 read the whole turn.
 - A final transcription carries one reading per signal, merged from every reading of its turn,
   instead of the latest reading that had arrived. Each reading counts with the seconds it shares
   with the turn, and not at all under 0.1 s. Values and labels take the mean, except that a label
@@ -16,10 +20,15 @@
   VAD reports. Without VAD frames it does so on each `UserStoppedSpeakingFrame`, as before.
 - A final transcription that arrives while the user is silent waits for the reading of the
   speech's last words, at most `reading_timeout` seconds after the speech ended (new argument,
-  1.0 by default, 0 turns it off). After three waits in a row that ran out, it holds nothing until
-  a reading arrives. Without VAD frames nothing is held.
+  1.0 by default, 0 turns it off; it must be finite and longer than the VAD's `stop_secs` to hold
+  anything). After three waits in a row that ran out, it holds nothing until the reading of a
+  speech's end arrives in time. Without VAD frames nothing is held.
+- When the user speaks again, held transcriptions go on with `finalized` off and a held
+  `TranscriptionFinalizedFrame` is dropped. Of several transcriptions held to the speech's end,
+  only the last keeps `finalized`.
 - Adds `reading_timeout` to the STT latency that `STTMetadataFrame` reports, so the stop strategies
-  wait for a held transcription.
+  wait for a held transcription. This applies also when nothing is held, so set
+  `reading_timeout=0` when the user aggregator has no VAD analyzer.
 - A `TranscriptionFinalizedFrame` waits behind the held transcriptions it confirms, and held
   transcriptions go on before an `EndFrame`.
 - Skips API results that are not of a segment.
