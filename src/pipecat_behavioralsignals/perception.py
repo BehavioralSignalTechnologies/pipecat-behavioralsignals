@@ -37,7 +37,7 @@ from pipecat.processors.frame_processor import FrameDirection, FrameProcessorSet
 
 from pipecat_behavioralsignals.turns import Turns
 from pipecat_behavioralsignals.stream import BehavioralSignalsStream
-from pipecat_behavioralsignals.signals import CAPABILITIES, MIN_OVERLAP_S, Reading
+from pipecat_behavioralsignals.signals import CAPABILITIES, Reading, merge_readings
 
 
 # A reading that ends this close to the end of the user's speech covers its last words.
@@ -364,15 +364,11 @@ class BehavioralSignalsPerceptionService(AIService):
             self._readings.extend(self._stream.drain())
 
     def _perceive(self, start: float, end: float) -> list[PerceptionSignal] | None:
-        """The latest reading of each signal that counts for the span, or None when none does."""
+        """The readings that count for the span merged per signal, or None when none does."""
         self._drain()
         # No transcription reads audio before the last turn.
         self._readings = [r for r in self._readings if r.end >= self._turns.last[0]]
-        latest: dict[str, Reading] = {}
-        for reading in self._readings:
-            if reading.overlap(start, end) >= MIN_OVERLAP_S:
-                latest[reading.signal.name] = reading
-        return [r.signal for r in latest.values()] or None
+        return merge_readings(self._readings, start, end) or None
 
     def _on_reading(self) -> None:
         """Wake the held transcriptions. Called from the stream's thread."""

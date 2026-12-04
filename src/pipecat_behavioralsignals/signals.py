@@ -66,6 +66,12 @@ CAPABILITIES = PerceptionCapabilities(
 # The least audio a reading must share with a turn to count for it, so that a reading that ends
 # just past a turn's end does not become the reading of a short next turn.
 MIN_OVERLAP_S = 0.1
+# A label other than neutral that reaches this in one reading of a turn counts at that peak, not
+# at its mean over the turn, so that a short burst in a long calm turn is not averaged away.
+PEAK_THRESHOLD = 0.5
+
+_NEUTRAL = "neutral"
+_PEAK_SIGNALS = {"voice_emotion", "strength", "positivity", "engagement"}
 
 _TASK_NAMES = {signal: task for task, signal in _SIGNAL_NAMES.items()}
 _TASKS = {_TASK_NAMES.get(term.name, term.name) for term in CAPABILITIES.signals}
@@ -98,6 +104,54 @@ class Reading:
         return max(0.0, min(self.end, end) - max(self.start, start))
 
 
+def merge_readings(readings: list[Reading], start: float, end: float) -> list[PerceptionSignal]:
+    """One signal per signal name, merged from the readings that count for a span.
+
+    A reading counts with the seconds it shares with the span, and not at all under
+    `MIN_OVERLAP_S`. A value is the weighted mean. A label is its weighted mean, except that a
+    label of emotion, strength, positivity or engagement other than neutral takes its highest
+    confidence when that reaches `PEAK_THRESHOLD`.
+
+    Args:
+        readings: The readings to merge, in any order.
+        start: Where the span starts.
+        end: Where the span ends.
+
+    Returns:
+        The merged signals in the order of `CAPABILITIES`, labels likeliest first, every number
+        rounded to two decimals. Empty when no reading counts.
+    """
+    counted: dict[str, list[tuple[float, PerceptionSignal]]] = {}
+    for reading in readings:
+        weight = reading.overlap(start, end)
+        if weight >= MIN_OVERLAP_S:
+            counted.setdefault(reading.signal.name, []).append((weight, reading.signal))
+    return [
+        _merged(term.name, counted[term.name])
+        for term in CAPABILITIES.signals
+        if term.name in counted
+    ]
+
+
+def _merged(name: str, weighted: list[tuple[float, PerceptionSignal]]) -> PerceptionSignal:
+    total = sum(weight for weight, _ in weighted)
+    if weighted[0][1].value is not None:
+        value = sum(weight * signal.value for weight, signal in weighted) / total
+        return PerceptionSignal(name, value=round(value, 2))
+    mean: dict[str, float] = {}
+    peak: dict[str, float] = {}
+    for weight, signal in weighted:
+        for label, confidence in signal.labels:
+            mean[label] = mean.get(label, 0.0) + weight * confidence / total
+            peak[label] = max(peak.get(label, 0.0), confidence)
+    if name in _PEAK_SIGNALS:
+        for label, highest in peak.items():
+            if label != _NEUTRAL and highest >= PEAK_THRESHOLD:
+                mean[label] = highest
+    labels = [(label, round(score, 2)) for label, score in mean.items()]
+    return PerceptionSignal(name, labels=sorted(labels, key=lambda label: -label[1]))
+
+
 def reading_of(item: ResultItem, offset: float) -> Reading | None:
     """The reading of a result, moved by `offset` seconds.
 
@@ -127,7 +181,7 @@ def _complete(item: ResultItem) -> bool:
 
 def _signal_of(item: ResultItem) -> PerceptionSignal:
     if item.task == "intensity":
-        return PerceptionSignal("intensity", value=round(float(item.prediction[0].score), 2))
+        return PerceptionSignal("intensity", value=float(item.prediction[0].score))
     labels = [(p.label, float(p.posterior)) for p in item.prediction]
     name = _SIGNAL_NAMES.get(item.task, item.task)
     return PerceptionSignal(name, labels=sorted(labels, key=lambda label: -label[1]))

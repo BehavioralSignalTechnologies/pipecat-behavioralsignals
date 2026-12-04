@@ -552,6 +552,19 @@ async def test_a_late_final_transcription_reads_its_whole_turn(monkeypatch):
     assert names(b) == ["voice_emotion", "strength"]
 
 
+async def test_the_readings_of_a_turn_become_one_signal(monkeypatch):
+    windows = [result("emotion", start, end=start + 2) for start in (0, 2, 4)]
+    windows[1] = ANGRY.model_copy(update={"startTime": "2", "endTime": "4"})
+    use_client(monkeypatch, fake_client(windows))
+    frames = [audio() for _ in range(6)] + [WAIT, transcription("first")]
+
+    down, _ = await run_test(BehavioralSignalsPerceptionService(), frames_to_send=frames)
+
+    (merged,) = of_type(down, TranscriptionFrame)[0].perception
+    assert merged.name == "voice_emotion"
+    assert merged.labels[0] == ("angry", 0.7)  # the middle window's peak
+
+
 async def test_an_utterance_result_is_not_read(monkeypatch):
     use_client(monkeypatch, fake_client([result("emotion", 0.2, level="utterance")]))
     frames = [audio(), WAIT, transcription("first")]
