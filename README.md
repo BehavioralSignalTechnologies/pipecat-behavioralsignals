@@ -95,6 +95,19 @@ Things to know:
 - It adds its reading to the one a transcription already carries, such as from a `PipecatToneReader`
   placed before it, and declares that producer's signals again with its own.
 - Without `enable_expressive_conversation=True`, the LLM does not see the readings.
+- Give the user aggregator a VAD analyzer, as the example does with
+  `LLMUserAggregatorParams(vad_analyzer=SileroVADAnalyzer())`. Without one, the service cannot wait
+  for the reading of a turn's last words, so set `reading_timeout=0`. See
+  [How it works](#how-it-works).
+- A final transcription can reach the user aggregator up to `reading_timeout` seconds later than
+  the STT service sends it, 1 second by default. `reading_timeout=0` turns that wait off.
+- The service adds `reading_timeout` to the STT latency that the stop strategies wait for, also
+  when it holds nothing. With an STT service that does not mark its transcriptions finalized, each
+  turn can then end up to `reading_timeout` seconds later. That is why a setup with no VAD analyzer
+  should set `reading_timeout=0`.
+- `reading_timeout` must be longer than the VAD's `stop_secs` (0.2 s by default), since the wait
+  counts from when the user stopped speaking and the VAD reports that `stop_secs` later. With a
+  shorter one the service warns once and holds nothing.
 
 ## What the LLM sees
 
@@ -118,27 +131,75 @@ task), which is kept apart from Pipecat Tone's `emotion`, read from the words:
 | `engagement` | Whether the user sounds involved or detached | `engaged`, `withdrawn`, `neutral` |
 | `intensity` | How intense the emotion is, whichever emotion it is | a value from 0 to 1 |
 
-Each label has its probability, likeliest first.
+Each label has its score over the whole turn, from 0 to 1, likeliest first. How a turn's scores
+are worked out is under [How it works](#how-it-works).
 The API's speaker signals (age and gender) are not sent.
 
 ## How it works
 
 Behavioral Signals reads the voice in short windows of about 2 seconds, and each reading arrives
-about 1 to 2.5 seconds after its audio. On each final transcription, the service takes the latest
-reading of each signal that overlaps the transcription's audio: the audio since the previous
-final transcription. So a reading usually covers the start or middle of a turn rather than its
-last words, and a very short turn may have no reading. Then the message has no reading at the start.
+about 1 to 2.5 seconds after its audio. The service keeps every reading from the turn that ended
+last on. On each final transcription it merges the readings of the transcription's turn into one
+reading per signal, so that the reading covers the whole turn:
 
-When the user aggregator decides that the user's turn is over, it sends a `UserStoppedSpeakingFrame`
-back through the service, and the service tells the API that the turn ended. The API then reads the
-turn's last words at once instead of waiting for silence, so their reading comes sooner, though
-still after the transcription has passed. A final transcription does not end the turn, because STT
-services such as Deepgram send one at each short pause.
+- Each reading counts with the seconds of audio it shares with the turn. A reading that shares
+  less than 0.1 seconds with the turn does not count, so the reading of a long turn's end does not
+  become the reading of a short reply after it.
+- Each value and each label's score is the mean over the turn, weighted by those seconds. Labels
+  are listed by their mean score, so a short angry moment in a long calm turn comes after
+  `neutral`.
 
-A setup in which no `UserStoppedSpeakingFrame` passes through the service never tells the API that
-a turn ended, and the API waits for silence to close each turn. That happens when the stop strategy
-ends the turn with the user speaking frames turned off (`enable_user_speaking_frames=False`) and no
-other processor announces the end of the turn.
+A turn with no reading, such as a very short one, gives a message with no reading at the start.
+
+A turn's audio runs from the end of the previous turn to the end of its own:
+
+- When the user aggregator sends `UserStartedSpeakingFrame` and `UserStoppedSpeakingFrame`, which
+  it does by default, a `UserStoppedSpeakingFrame` ends the turn. A final transcription reads the
+  turn so far while the turn is open, and the whole turn once it has ended. When a turn has several
+  final transcriptions, each carries the turn so far, and Pipecat's user aggregator merges them
+  into the turn's message by keeping each label's highest score and the highest value. So the
+  message of such a turn can show a label at the score it had in part of the turn, and its
+  `intensity` is the highest of the means so far rather than the mean of the whole turn.
+- With `UserStoppedSpeakingFrame` but no `UserStartedSpeakingFrame`, nothing tells a late final
+  transcription from the first one of the next turn. A final that arrives 0.1 seconds of audio or
+  more after a turn ended reads that turn, and also counts as the first final of the next turn. So a
+  second late final in a row reads only the audio after its own turn's end. For example, with turn
+  ends at 5 and 9 seconds and finals at 5.5 and 9.5 seconds, the second final reads 9 to 9.5 seconds
+  and not 5 to 9.5 seconds. Send both frames to avoid it.
+- With no such frames, each final transcription ends a turn, and one with no new audio reads the
+  previous turn again.
+- An eager transcription reads the turn so far and ends nothing.
+
+The last words of a turn are read last, so the service waits for their reading. When the VAD of
+the user aggregator hears the user stop, it sends a `VADUserStoppedSpeakingFrame` back through the
+service, and the service tells the API that the speech ended. The API then reads the last words at
+once instead of waiting for silence. A final transcription that arrives while the user is silent is
+held until the reading that reaches the end of the speech arrives. It goes on sooner when the user
+speaks again, and at the latest `reading_timeout` seconds after the speech ended, 1 second by
+default. When the wait runs out three times in a row, the service holds nothing until the reading
+of a speech's end arrives within `reading_timeout` again, so a stream that stopped answering, or
+that keeps answering late, does not slow down every turn. Set `reading_timeout=0` to hold nothing.
+
+When the user speaks again while transcriptions are held, they go on with `finalized` off, and a
+held `TranscriptionFinalizedFrame` is dropped, because the stop strategies must not take the
+transcription as complete while the user is still speaking. When several transcriptions are held
+until the speech's end, only the last one keeps `finalized`.
+
+The hold needs a VAD analyzer on the user aggregator (`LLMUserAggregatorParams(vad_analyzer=...)`).
+Without one, no `VADUserStoppedSpeakingFrame` passes through the service. It then holds nothing,
+and tells the API that the turn ended on each `UserStoppedSpeakingFrame` instead, so the reading of
+a turn's last words usually arrives after its transcription has passed. A setup with neither frame
+never tells the API that the speech ended, and the API waits for silence to close each piece.
+
+The service tells the API that the speech ended at each pause the VAD reports, and a turn can have
+several. A final transcription does not tell it, because STT services such as Deepgram send one at
+each short pause.
+
+A held transcription keeps the turn open, because Pipecat's stop strategies end a turn only once
+they have its transcription. Some stop strategies also wait after the speech ends, for as long as
+the STT latency that `STTMetadataFrame` reports, in case more of the transcription is coming. The
+service adds `reading_timeout` to that latency, because a transcription can reach them that much
+later.
 
 ## Your users' audio
 
