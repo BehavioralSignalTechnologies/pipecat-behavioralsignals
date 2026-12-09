@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.0 (unreleased)
+## 0.4.0 (2026-12-09)
 
 - A final transcription reads its own turn: from the end of the previous turn to the
   `UserStoppedSpeakingFrame` that ends it. The reading of a turn's last words no longer goes to a
@@ -12,8 +12,9 @@
 - A final transcription carries one reading per signal, merged from every reading of its turn,
   instead of the latest reading that had arrived. Each reading counts with the seconds it shares
   with the turn, and not at all under 0.1 s. Values and label scores take the mean weighted by
-  those seconds, and labels are sorted by that mean. When a turn has several final transcriptions, each carries the turn so far, and
-  Pipecat's user aggregator keeps the highest of each label and value across them.
+  those seconds, and labels are sorted by that mean. When a turn has several final transcriptions,
+  each carries the turn so far, and Pipecat's user aggregator keeps the highest of each label and
+  value across them.
 - Tells the API that the speech ended on each `VADUserStoppedSpeakingFrame`, so at each pause the
   VAD reports. Without VAD frames it does so on each `UserStoppedSpeakingFrame`, as before.
 - A final transcription that arrives while the user is silent waits for the reading of the
