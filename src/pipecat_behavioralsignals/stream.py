@@ -54,15 +54,22 @@ class BehavioralSignalsStream:
     audio sent after it failed. When streams keep failing, it calls `on_failing` once.
     """
 
-    def __init__(self, client: Behavioral, on_failing: Callable[[str], None]):
+    def __init__(
+        self,
+        client: Behavioral,
+        on_failing: Callable[[str], None],
+        on_reading: Callable[[], None],
+    ):
         """Start the thread that runs the stream.
 
         Args:
             client: A Behavioral Signals client that has logged in.
             on_failing: Called, from the stream's thread, when streams keep failing.
+            on_reading: Called, from the stream's thread, when new readings wait to be drained.
         """
         self._client = client
         self._on_failing = on_failing
+        self._on_reading = on_reading
         self._chunks: queue.Queue = queue.Queue(MAX_CHUNKS)  # Chunk, END_OF_TURN, or None to end
         self._readings: queue.Queue = queue.Queue()
         self._closed = threading.Event()
@@ -156,9 +163,11 @@ class BehavioralSignalsStream:
         return answered
 
     def _keep(self, items: list, offset: float) -> None:
-        for item in items:
-            if reading := reading_of(item, offset):
-                self._readings.put(reading)
+        readings = [reading for item in items if (reading := reading_of(item, offset))]
+        for reading in readings:
+            self._readings.put(reading)
+        if readings:
+            self._on_reading()
 
 
 def _next_results(responses: Iterator) -> list | None:

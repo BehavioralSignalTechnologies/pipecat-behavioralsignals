@@ -16,9 +16,7 @@ from pipecat.expressive.perception import (
 )
 
 
-_FROM_VOICE = (
-    "Read from the voice, not the words, over a recent part of the turn, often not its end."
-)
+_FROM_VOICE = "Read from the voice, not the words, over the whole turn."
 
 # Each signal has the name of its Behavioral Signals task, except emotion, which is
 # voice_emotion: Pipecat Tone's emotion is read from the words, and merging would mix them.
@@ -63,6 +61,10 @@ CAPABILITIES = PerceptionCapabilities(
     ]
 )
 
+# The least audio a reading must share with a turn to count for it, so that a reading that ends
+# just past a turn's end does not become the reading of a short next turn.
+MIN_OVERLAP_S = 0.1
+
 _TASK_NAMES = {signal: task for task, signal in _SIGNAL_NAMES.items()}
 _TASKS = {_TASK_NAMES.get(term.name, term.name) for term in CAPABILITIES.signals}
 
@@ -81,17 +83,57 @@ class Reading:
     end: float
     signal: PerceptionSignal
 
-    def overlaps(self, start: float, end: float) -> bool:
-        """Whether this reading's span overlaps the span from `start` to `end`.
+    def overlap(self, start: float, end: float) -> float:
+        """How much audio this reading's span shares with the span from `start` to `end`.
 
         Args:
             start: Where the other span starts.
             end: Where the other span ends.
 
         Returns:
-            True if the spans share some audio.
+            The shared seconds, 0.0 when none.
         """
-        return self.start < end and self.end > start
+        return max(0.0, min(self.end, end) - max(self.start, start))
+
+
+def merge_readings(readings: list[Reading], start: float, end: float) -> list[PerceptionSignal]:
+    """One signal per signal name, merged from the readings that count for a span.
+
+    A reading counts with the seconds it shares with the span, and not at all under
+    `MIN_OVERLAP_S`. A value and each label's confidence take the weighted mean.
+
+    Args:
+        readings: The readings to merge, in any order.
+        start: Where the span starts.
+        end: Where the span ends.
+
+    Returns:
+        The merged signals in the order of `CAPABILITIES`, labels likeliest first, every number
+        rounded to two decimals. Empty when no reading counts.
+    """
+    counted: dict[str, list[tuple[float, PerceptionSignal]]] = {}
+    for reading in readings:
+        weight = reading.overlap(start, end)
+        if weight >= MIN_OVERLAP_S:
+            counted.setdefault(reading.signal.name, []).append((weight, reading.signal))
+    return [
+        _merged(term.name, counted[term.name])
+        for term in CAPABILITIES.signals
+        if term.name in counted
+    ]
+
+
+def _merged(name: str, weighted: list[tuple[float, PerceptionSignal]]) -> PerceptionSignal:
+    total = sum(weight for weight, _ in weighted)
+    if weighted[0][1].value is not None:
+        value = sum(weight * signal.value for weight, signal in weighted) / total
+        return PerceptionSignal(name, value=round(value, 2))
+    mean: dict[str, float] = {}
+    for weight, signal in weighted:
+        for label, confidence in signal.labels:
+            mean[label] = mean.get(label, 0.0) + weight * confidence / total
+    labels = [(label, round(score, 2)) for label, score in mean.items()]
+    return PerceptionSignal(name, labels=sorted(labels, key=lambda label: -label[1]))
 
 
 def reading_of(item: ResultItem, offset: float) -> Reading | None:
@@ -102,9 +144,12 @@ def reading_of(item: ResultItem, offset: float) -> Reading | None:
         offset: Where the stream's audio starts, in seconds from the first audio.
 
     Returns:
-        The reading, or None for a task that is not sent, or a result with a value missing.
+        The reading, or None for a task that is not sent, a result that is not of a segment, or
+        a result with a value missing.
     """
     if item.task not in _TASKS or item.st is None or item.et is None or not _complete(item):
+        return None
+    if item.level is not None and item.level != "segment":
         return None
     return Reading(offset + item.st, offset + item.et, _signal_of(item))
 
@@ -120,7 +165,7 @@ def _complete(item: ResultItem) -> bool:
 
 def _signal_of(item: ResultItem) -> PerceptionSignal:
     if item.task == "intensity":
-        return PerceptionSignal("intensity", value=round(float(item.prediction[0].score), 2))
+        return PerceptionSignal("intensity", value=float(item.prediction[0].score))
     labels = [(p.label, float(p.posterior)) for p in item.prediction]
     name = _SIGNAL_NAMES.get(item.task, item.task)
     return PerceptionSignal(name, labels=sorted(labels, key=lambda label: -label[1]))
