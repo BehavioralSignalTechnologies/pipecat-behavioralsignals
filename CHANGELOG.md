@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.0 (unreleased)
+
+- Requires Pipecat 1.18 (`>=1.18.0,<1.19`). On Pipecat 1.17, use 0.4.0.
+
 ## 0.4.0 (2026-12-09)
 
 - A final transcription reads its own turn: from the end of the previous turn to the
