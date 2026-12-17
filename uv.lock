@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.14'",
@@ -346,7 +346,7 @@ wheels = [
 
 [[package]]
 name = "behavioralsignals"
-version = "1.2.1"
+version = "1.6.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "audioop-lts", marker = "python_full_version >= '3.13'" },
@@ -356,9 +356,9 @@ dependencies = [
     { name = "pydub" },
     { name = "requests" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/7d/74/db7e4536949da987774095cd5a03b7ee5e70a0e8ba3ac067999c677c2566/behavioralsignals-1.2.1.tar.gz", hash = "sha256:5f632622006c02085ba0ff5a3014eb5e551539c06ff477c739c0aa5baf2f4776", size = 61023, upload-time = "2026-11-18T11:21:35.215Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/be/39/9c7390627e1df651f79798acbc3a42497115da031a0c8d79d062eb7f4800/behavioralsignals-1.6.0.tar.gz", hash = "sha256:16b4c85405486c12cb8361ce48ba9a79b8be0eef0cf450b19eb5ecddc9c19ab2", size = 63827, upload-time = "2026-12-10T16:23:23.789Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/4d/ef/82403e4c380a8bb62750855c5d8e5bb93a0626e1d5eb33ca55d209b19329/behavioralsignals-1.2.1-py3-none-any.whl", hash = "sha256:b8d9dd57344349feb00591479e1bb7cd45825e1ffa7d02a13414bdd9da70cadc", size = 43125, upload-time = "2026-11-18T11:21:33.734Z" },
+    { url = "https://files.pythonhosted.org/packages/49/81/a12b78aed0e9e8b5e8372954704fb8de698fb9fe9c70298dfa9468ac1d9a/behavioralsignals-1.6.0-py3-none-any.whl", hash = "sha256:a2f538420b3f123e8bf5efc700ad3e32d26d9d47cddcea313de5959e8da2cab1", size = 44569, upload-time = "2026-12-10T16:23:22.425Z" },
 ]
 
 [[package]]
