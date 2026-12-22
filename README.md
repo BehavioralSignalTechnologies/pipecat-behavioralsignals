@@ -47,14 +47,13 @@ Requires Python 3.12 or later and Pipecat 1.18.
 ## Prerequisites
 
 A Behavioral Signals account. Create one and an API key in the
-[Behavioral Signals portal](https://portal.behavioralsignals.com/). Set your client ID (CID) and API key:
+[Behavioral Signals portal](https://portal.behavioralsignals.com/). Set your API key:
 
 ```bash
-export BEHAVIORALSIGNALS_CID=...
 export BEHAVIORALSIGNALS_API_KEY=...
 ```
 
-You can also pass them to the service as `cid` and `api_key`.
+You can also pass it to the service as `api_key`.
 
 The service streams all of the user's input audio for the whole call, silence included, and
 streaming is billed by the minute. See the portal for prices.
@@ -203,10 +202,10 @@ later.
 
 ## Your users' audio
 
-The service sends the user's audio to the Behavioral Signals API. The
-[SDK README](https://github.com/BehavioralSignalTechnologies/behavioralsignals-python) says a
-stream's results are saved there and can be fetched later. Tell your users, and check that this
-fits your privacy terms.
+The service sends the user's audio to the Behavioral Signals API. The API saves a stream's results
+for accounts created before 17 December 2026, and not for newer accounts (see
+[Choose what we keep](https://docs.behavioralsignals.com/docs/delete-a-process#choose-what-we-keep)).
+Tell your users, and check that this fits your privacy terms.
 
 ## Running the example
 

@@ -6,7 +6,7 @@ labels: bug
 assignees: ""
 ---
 
-<!-- Do not paste your API key or CID. For security problems, see SECURITY.md instead of opening an issue. -->
+<!-- Do not paste your API key. For security problems, see SECURITY.md instead of opening an issue. -->
 
 **What happened**
 

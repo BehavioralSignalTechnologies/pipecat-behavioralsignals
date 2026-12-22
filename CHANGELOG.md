@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.1 (unreleased)
+
+- Needs only your API key: requires `behavioralsignals>=1.7.0`, which takes the client from the
+  key. `cid` and `BEHAVIORALSIGNALS_CID` still work but are not needed.
+
 ## 0.5.0 (2026-12-09)
 
 - Requires Pipecat 1.18 (`>=1.18.0,<1.19`). On Pipecat 1.17, use 0.4.0.
