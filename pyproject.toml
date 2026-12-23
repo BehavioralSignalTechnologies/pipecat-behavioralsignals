@@ -1,6 +1,6 @@
 [project]
 name = "pipecat-behavioralsignals"
-version = "0.5.0"
+version = "0.5.1"
 description = "Behavioral Signals voice readings for Pipecat agents, as RCS perception"
 readme = "README.md"
 authors = [{ name = "Behavioral Signal Technologies" }]
@@ -20,7 +20,7 @@ classifiers = [
   "Typing :: Typed",
 ]
 dependencies = [
-    "behavioralsignals>=1.2.0,<2",
+    "behavioralsignals>=1.7.0,<2",
     "pipecat-ai>=1.18.0,<1.19",
 ]
 

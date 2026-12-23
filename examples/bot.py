@@ -48,7 +48,7 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
     stt = DeepgramSTTService(api_key=os.environ["DEEPGRAM_API_KEY"])
 
     # Reads how the user speaks from their voice, and adds it to each turn.
-    # Uses BEHAVIORALSIGNALS_CID and BEHAVIORALSIGNALS_API_KEY.
+    # Uses BEHAVIORALSIGNALS_API_KEY.
     perception = BehavioralSignalsPerceptionService()
 
     llm = OpenAILLMService(

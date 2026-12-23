@@ -6,7 +6,7 @@ Thanks for helping improve pipecat-behavioralsignals. By taking part, you agree 
 ## Report a bug or ask for a feature
 
 Open an [issue](https://github.com/BehavioralSignalTechnologies/pipecat-behavioralsignals/issues/new/choose).
-Never paste your API key or CID in an issue.
+Never paste your API key in an issue.
 
 To report a security problem, follow [SECURITY.md](SECURITY.md) instead.
 
@@ -23,7 +23,7 @@ uv sync
 CI uses the versions pinned in `uv.lock`. If you change `pyproject.toml`, run `uv lock` and commit
 `uv.lock`, or CI may fail.
 
-To run the example, get a CID and API key from the
+To run the example, get an API key from the
 [Behavioral Signals portal](https://portal.behavioralsignals.com/), and see
 [Running the example](README.md#running-the-example).
 

@@ -114,7 +114,8 @@ class BehavioralSignalsPerceptionService(AIService):
 
         Args:
             cid: Your Behavioral Signals client ID. Defaults to the
-                ``BEHAVIORALSIGNALS_CID`` environment variable.
+                ``BEHAVIORALSIGNALS_CID`` environment variable. Not needed:
+                without it, the API takes the client from your API key.
             api_key: Your Behavioral Signals API key. Defaults to the
                 ``BEHAVIORALSIGNALS_API_KEY`` environment variable.
             reading_timeout: The most seconds after the user stopped speaking
