@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.2 (unreleased)
+## 0.5.2 (2027-01-02)
 
 - Supports Pipecat 1.19 as well as 1.18 (`>=1.18.0,<1.20`).
 
