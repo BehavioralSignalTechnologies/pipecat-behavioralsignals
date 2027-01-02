@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.2 (unreleased)
+
+- Supports Pipecat 1.19 as well as 1.18 (`>=1.18.0,<1.20`).
+
 ## 0.5.1 (2026-12-23)
 
 - Needs only your API key: requires `behavioralsignals>=1.7.0`, which takes the client from the
